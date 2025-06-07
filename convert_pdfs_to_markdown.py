@@ -29,7 +29,13 @@ load_dotenv()
 
 class PDFToMarkdownConverter:
     def __init__(
-        self, pdf_dir="medical_data", output_dir="markdown_reports", enhanced_mode=False
+        self,
+        pdf_dir="medical_data",
+        output_dir="markdown_reports",
+        enhanced_mode=False,
+        content_based_naming=False,
+        skip_renaming=False,
+        dry_run=False,
     ):
         """
         Initialize PDF to Markdown converter with enhanced PyMuPDF4LLM features
@@ -38,13 +44,20 @@ class PDFToMarkdownConverter:
             pdf_dir: Directory containing PDF files
             output_dir: Directory to save markdown files
             enhanced_mode: Enable advanced features (page chunks, word positions, etc.)
+            content_based_naming: Generate filenames based on PDF content analysis
+            skip_renaming: Keep original PDF filenames (no content analysis)
+            dry_run: Show what would be done without actually converting files
         """
         self.pdf_dir = Path(pdf_dir)
         self.output_dir = Path(output_dir)
         self.enhanced_mode = enhanced_mode
+        self.content_based_naming = content_based_naming
+        self.skip_renaming = skip_renaming
+        self.dry_run = dry_run
 
-        # Create output directory
-        self.output_dir.mkdir(parents=True, exist_ok=True)
+        # Create output directory (unless dry run)
+        if not dry_run:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
 
     def medical_header_detector(self, span, page=None):
         """
@@ -113,6 +126,214 @@ class PDFToMarkdownConverter:
 
         return ""
 
+    def extract_content_info(self, pdf_path):
+        """Extract key information from PDF content for intelligent filename generation"""
+        try:
+            # Quick extraction to analyze content without full processing
+            content = pymupdf4llm.to_markdown(
+                str(pdf_path), hdr_info=None, extract_words=False
+            )
+
+            # Extract key medical information
+            info = {
+                "date": None,
+                "test_type": None,
+                "patient_info": None,
+                "lab_name": None,
+                "report_type": None,
+            }
+
+            # Look for dates in content (DD/MM/YYYY format common in medical reports)
+            import re
+
+            date_patterns = [
+                r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b",  # DD/MM/YYYY or MM/DD/YYYY
+                r"\b(\d{4})[/-](\d{1,2})[/-](\d{1,2})\b",  # YYYY/MM/DD
+                r"\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})\b",  # DD Mon YYYY
+            ]
+
+            month_map = {
+                "Jan": "01",
+                "Feb": "02",
+                "Mar": "03",
+                "Apr": "04",
+                "May": "05",
+                "Jun": "06",
+                "Jul": "07",
+                "Aug": "08",
+                "Sep": "09",
+                "Oct": "10",
+                "Nov": "11",
+                "Dec": "12",
+            }
+
+            for pattern in date_patterns:
+                matches = re.findall(pattern, content, re.IGNORECASE)
+                for match in matches:
+                    try:
+                        if len(match) == 3:
+                            if pattern == date_patterns[0]:  # DD/MM/YYYY
+                                day, month, year = match
+                                if int(day) <= 31 and int(month) <= 12:
+                                    info["date"] = (
+                                        f"{year}{month.zfill(2)}{day.zfill(2)}"
+                                    )
+                                    break
+                            elif pattern == date_patterns[1]:  # YYYY/MM/DD
+                                year, month, day = match
+                                info["date"] = f"{year}{month.zfill(2)}{day.zfill(2)}"
+                                break
+                            elif pattern == date_patterns[2]:  # DD Mon YYYY
+                                day, month_name, year = match
+                                month = month_map.get(month_name, "01")
+                                info["date"] = f"{year}{month}{day.zfill(2)}"
+                                break
+                    except (ValueError, KeyError):
+                        continue
+                if info["date"]:
+                    break
+
+            # Identify test/report type based on content
+            lab_indicators = [
+                "chemistry",
+                "hematology",
+                "glucose",
+                "cholesterol",
+                "hemoglobin",
+                "platelet",
+                "white blood",
+                "red blood",
+                "lipid panel",
+                "liver function",
+                "kidney function",
+                "electrolytes",
+                "protein",
+                "albumin",
+                "bilirubin",
+            ]
+
+            imaging_indicators = [
+                "radiografia",
+                "tomografia",
+                "resonancia",
+                "ecografia",
+                "ultrasonido",
+                "rx ",
+                "ct ",
+                "mri",
+                "ultrasound",
+                "x-ray",
+                "scan",
+                "imagen",
+            ]
+
+            content_lower = content.lower()
+
+            # Determine report type
+            lab_score = sum(
+                1 for indicator in lab_indicators if indicator in content_lower
+            )
+            imaging_score = sum(
+                1 for indicator in imaging_indicators if indicator in content_lower
+            )
+
+            if lab_score > imaging_score:
+                info["report_type"] = "lab"
+                # Try to identify specific lab test type
+                if "chemistry" in content_lower or "química" in content_lower:
+                    info["test_type"] = "chemistry"
+                elif "hematology" in content_lower or "hematología" in content_lower:
+                    info["test_type"] = "hematology"
+                elif "lipid" in content_lower or "lípido" in content_lower:
+                    info["test_type"] = "lipid"
+                else:
+                    info["test_type"] = "general"
+            elif imaging_score > 0:
+                info["report_type"] = "imaging"
+                # Try to identify imaging type
+                if "radiografia" in content_lower or "x-ray" in content_lower:
+                    info["test_type"] = "xray"
+                elif "tomografia" in content_lower or "ct" in content_lower:
+                    info["test_type"] = "ct"
+                elif "resonancia" in content_lower or "mri" in content_lower:
+                    info["test_type"] = "mri"
+                elif "ecografia" in content_lower or "ultrasound" in content_lower:
+                    info["test_type"] = "ultrasound"
+                else:
+                    info["test_type"] = "scan"
+            else:
+                info["report_type"] = "medical"
+                info["test_type"] = "report"
+
+            # Look for lab/clinic name
+            lines = content.split("\n")[:10]  # Check first 10 lines
+            for line in lines:
+                line = line.strip()
+                if len(line) > 10 and len(line) < 80:  # Reasonable length for org name
+                    # Common medical organization indicators
+                    org_indicators = [
+                        "laboratorio",
+                        "clinica",
+                        "hospital",
+                        "centro",
+                        "medical",
+                        "lab",
+                        "clinic",
+                    ]
+                    if any(indicator in line.lower() for indicator in org_indicators):
+                        # Clean and shorten lab name
+                        clean_name = re.sub(r"[^\w\s]", "", line)
+                        clean_name = re.sub(r"\s+", "_", clean_name.strip())
+                        if len(clean_name) > 3:
+                            info["lab_name"] = clean_name[:20].lower()  # Max 20 chars
+                            break
+
+            return info
+
+        except Exception as e:
+            print(f"    ⚠️  Error analyzing content: {e}")
+            return None
+
+    def generate_content_based_filename(self, pdf_path, content_info):
+        """Generate intelligent filename based on PDF content analysis"""
+        import re  # Import re module for filename cleaning
+
+        if not content_info:
+            return pdf_path.stem + ".md"
+
+        # Build filename components
+        parts = []
+
+        # Date (highest priority)
+        if content_info.get("date"):
+            parts.append(content_info["date"])
+        else:
+            # Fallback to current date
+            parts.append(datetime.now().strftime("%Y%m%d"))
+
+        # Report type and test type
+        report_type = content_info.get("report_type", "medical")
+        test_type = content_info.get("test_type", "report")
+
+        if test_type != "general" and test_type != "report":
+            parts.append(f"{report_type}_{test_type}")
+        else:
+            parts.append(report_type)
+
+        # Lab/clinic name (if available and short)
+        if content_info.get("lab_name"):
+            parts.append(content_info["lab_name"])
+
+        # Combine parts with underscores
+        filename = "_".join(parts) + ".md"
+
+        # Ensure filename is not too long and is filesystem-safe
+        filename = re.sub(r"[^\w\-_.]", "", filename)
+        if len(filename) > 100:
+            filename = filename[:97] + ".md"
+
+        return filename
+
     def extract_enhanced_markdown(self, pdf_path):
         """Extract markdown with all advanced PyMuPDF4LLM features"""
         try:
@@ -139,15 +360,33 @@ class PDFToMarkdownConverter:
             print(f"❌ Error extracting markdown from {pdf_path}: {e}")
             return None
 
-    def save_enhanced_chunks(self, chunks, pdf_path):
+    def save_enhanced_chunks(self, chunks, pdf_path, content_info=None):
         """Save enhanced page chunks embedded in a single markdown file"""
         converted_files = []
-        base_name = pdf_path.stem
+
+        # Determine output filename based on options
+        if self.skip_renaming:
+            # Keep original filename
+            output_filename = f"{pdf_path.stem}.md"
+        elif self.content_based_naming and content_info:
+            # Use content-based filename
+            output_filename = self.generate_content_based_filename(
+                pdf_path, content_info
+            )
+        else:
+            # Default behavior
+            output_filename = f"{pdf_path.stem}.md"
+
+        output_path = self.output_dir / output_filename
+
+        # Handle dry-run mode
+        if self.dry_run:
+            print(f"    📝 Would save as: {output_filename}")
+            if self.content_based_naming and content_info:
+                print(f"       📊 Content analysis: {content_info}")
+            return [output_path]  # Return what would be created
 
         if isinstance(chunks, list):
-            # Enhanced mode: embed all page chunks in one file
-            output_filename = f"{base_name}.md"
-            output_path = self.output_dir / output_filename
 
             # Build the complete document with embedded chunks
             content_parts = []
@@ -164,9 +403,9 @@ class PDFToMarkdownConverter:
                     all_words.extend(chunk["words"])
 
             # Main document header
-            header = f"""# Medical Report: {base_name}
+            header = f"""# Medical Report: {pdf_path.stem}
 
-**Source File:** `{base_name}.pdf`
+**Source File:** `{pdf_path.stem}.pdf`
 **Extracted:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 **Processor:** PyMuPDF4LLM Enhanced Mode
 **Optimized:** LLM medical data consumption
@@ -239,13 +478,10 @@ Total words: {len(all_words)}
 
         else:
             # Simple mode: single markdown file
-            output_filename = base_name + ".md"
-            output_path = self.output_dir / output_filename
-
             # Add simple header for non-enhanced mode
-            header = f"""# Medical Report: {base_name}
+            header = f"""# Medical Report: {pdf_path.stem}
 
-**Source File:** `{base_name}.pdf`
+**Source File:** `{pdf_path.stem}.pdf`
 **Extracted:** {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
 **Processor:** PyMuPDF4LLM Standard Mode
 
@@ -266,38 +502,78 @@ Total words: {len(all_words)}
         """Convert a single PDF to markdown using enhanced PyMuPDF4LLM features"""
         try:
             print(f"📄 Converting {pdf_path.name}...")
+
+            # Show operation mode
+            if self.dry_run:
+                print(f"    🔍 DRY RUN: Analyzing only, no files will be created")
             if self.enhanced_mode:
                 print(
-                    f"  🎯 Enhanced mode: embedded page chunks + tables + word positions (no images)"
+                    f"    🎯 Enhanced mode: embedded page chunks + tables + word positions (no images)"
+                )
+            if self.content_based_naming:
+                print(
+                    f"    📝 Content-based naming: analyzing PDF content for intelligent filenames"
+                )
+            if self.skip_renaming:
+                print(
+                    f"    📋 Skip renaming: keeping original filename ({pdf_path.stem}.md)"
                 )
 
-            # Extract markdown with advanced features
-            result = self.extract_enhanced_markdown(pdf_path)
-            if not result:
-                return None
+            # Analyze content for filename generation if requested
+            content_info = None
+            if self.content_based_naming and not self.skip_renaming:
+                print(f"    🔍 Analyzing content for filename generation...")
+                content_info = self.extract_content_info(pdf_path)
+                if content_info:
+                    print(
+                        f"       📊 Detected: {content_info.get('report_type', 'unknown')} report from {content_info.get('date', 'unknown date')}"
+                    )
+                    if content_info.get("test_type"):
+                        print(f"       🧪 Test type: {content_info['test_type']}")
+                    if content_info.get("lab_name"):
+                        print(f"       🏥 Lab: {content_info['lab_name']}")
+
+            # Extract markdown with advanced features (skip if dry run)
+            if self.dry_run:
+                # For dry run, just show what would happen
+                result = "DRY_RUN_PLACEHOLDER"
+            else:
+                result = self.extract_enhanced_markdown(pdf_path)
+                if not result:
+                    return None
 
             # Save with appropriate format
-            converted_files = self.save_enhanced_chunks(result, pdf_path)
+            converted_files = self.save_enhanced_chunks(result, pdf_path, content_info)
 
             # Show results
-            total_size = sum(f.stat().st_size for f in converted_files)
-            print(f"  ✅ Saved {len(converted_files)} files ({total_size:,} bytes)")
-
-            if self.enhanced_mode and isinstance(result, list):
+            if self.dry_run:
+                print(f"    ✅ Would create {len(converted_files)} files")
+                if self.content_based_naming and content_info:
+                    suggested_name = self.generate_content_based_filename(
+                        pdf_path, content_info
+                    )
+                    print(f"       📝 Suggested filename: {suggested_name}")
+            else:
+                total_size = sum(f.stat().st_size for f in converted_files)
                 print(
-                    f"  📊 Processed {len(result)} pages with rich metadata (embedded in single file)"
+                    f"    ✅ Saved {len(converted_files)} files ({total_size:,} bytes)"
                 )
 
-                # Show detected features (no images)
-                total_tables = sum(len(chunk.get("tables", [])) for chunk in result)
-                total_words = sum(len(chunk.get("words", [])) for chunk in result)
-
-                if total_tables > 0:
-                    print(f"  📋 Found {total_tables} tables across all pages")
-                if total_words > 0:
+                if self.enhanced_mode and isinstance(result, list):
                     print(
-                        f"  📝 Extracted {total_words} words with positions (embedded in footer)"
+                        f"    📊 Processed {len(result)} pages with rich metadata (embedded in single file)"
                     )
+
+                    # Show detected features (no images)
+                    total_tables = sum(len(chunk.get("tables", [])) for chunk in result)
+                    total_words = sum(len(chunk.get("words", [])) for chunk in result)
+
+                    if total_tables > 0:
+                        print(f"    📋 Found {total_tables} tables across all pages")
+                    if total_words > 0:
+                        print(
+                            f"    📝 Extracted {total_words} words with positions (embedded in footer)"
+                        )
 
             return converted_files
 
@@ -352,7 +628,7 @@ Total words: {len(all_words)}
             for failed in failed_conversions:
                 print(f"   - {failed.name}")
 
-        if all_converted_files:
+        if all_converted_files and not self.dry_run:
             total_size = sum(f.stat().st_size for f in all_converted_files)
             print(f"\n📊 Results:")
             print(f"   📁 Output directory: {self.output_dir}")
@@ -426,7 +702,31 @@ def get_env_or_default(env_var, default_value, convert_type=None):
     is_flag=True,
     help="Enable enhanced mode with page chunks, tables, and word positions (overrides DEFAULT_ENHANCED_MODE env var)",
 )
-def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
+@click.option(
+    "--content-based-naming",
+    is_flag=True,
+    help="Generate filenames based on PDF content analysis (date, test type, lab name)",
+)
+@click.option(
+    "--skip-renaming",
+    is_flag=True,
+    help="Keep original PDF filenames without content analysis",
+)
+@click.option(
+    "--dry-run",
+    is_flag=True,
+    help="Show what would be done without actually converting files",
+)
+def main(
+    input_dir,
+    output_dir,
+    preserve_structure,
+    file_type,
+    enhanced_mode,
+    content_based_naming,
+    skip_renaming,
+    dry_run,
+):
     """
     PDF to Markdown Converter for Medical Reports
 
@@ -436,8 +736,13 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
     Enhanced mode provides advanced features: page chunking, table detection,
     word-level extraction, and medical-optimized header detection (no images).
 
+    CONTENT-BASED NAMING generates intelligent filenames by analyzing PDF content:
+    - Extracts dates, test types, and lab names from medical reports
+    - Creates descriptive names like: 20241201_lab_chemistry_labcorp.md
+    - Falls back gracefully to original names if analysis fails
+
     ARGUMENT PRECEDENCE (highest to lowest):
-    1. Command line arguments (--input-dir, --enhanced-mode, etc.)
+    1. Command line arguments (--content-based-naming, --enhanced-mode, etc.)
     2. Environment variables (DEFAULT_INPUT_DIR, DEFAULT_ENHANCED_MODE, etc.)
     3. Built-in defaults
 
@@ -446,14 +751,20 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
         # Basic conversion with defaults
         uv run python convert_pdfs_to_markdown.py
 
-        # Enhanced mode (overrides any env var setting)
-        uv run python convert_pdfs_to_markdown.py --enhanced-mode
+        # Content-based naming with intelligent filenames
+        uv run python convert_pdfs_to_markdown.py --content-based-naming
 
-        # Override env vars with specific directories
-        uv run python convert_pdfs_to_markdown.py --input-dir my_pdfs --output-dir my_output --enhanced-mode
+        # Dry run to see what would happen
+        uv run python convert_pdfs_to_markdown.py --content-based-naming --dry-run
 
-        # Convert only lab reports with enhanced features
-        uv run python convert_pdfs_to_markdown.py --file-type lab --enhanced-mode
+        # Enhanced mode with content-based naming
+        uv run python convert_pdfs_to_markdown.py --enhanced-mode --content-based-naming
+
+        # Keep original filenames (skip analysis)
+        uv run python convert_pdfs_to_markdown.py --skip-renaming
+
+        # Convert only lab reports with all features
+        uv run python convert_pdfs_to_markdown.py --file-type lab --enhanced-mode --content-based-naming
     """
 
     # PROPER PRECEDENCE: CLI args override env vars override defaults
@@ -487,7 +798,27 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
         else get_env_or_default("DEFAULT_ENHANCED_MODE", "false", bool)
     )
 
-    click.echo("🔄 PDF to Markdown Converter for Medical Reports")
+    # Validate option conflicts
+    if content_based_naming and skip_renaming:
+        click.echo(
+            "❌ Error: --content-based-naming and --skip-renaming are mutually exclusive"
+        )
+        return
+
+    # Show operation mode
+    mode_indicators = []
+    if dry_run:
+        mode_indicators.append("DRY RUN")
+    if final_enhanced_mode:
+        mode_indicators.append("Enhanced")
+    if content_based_naming:
+        mode_indicators.append("Content-Based Naming")
+    if skip_renaming:
+        mode_indicators.append("Original Names")
+
+    mode_str = f" [{' + '.join(mode_indicators)}]" if mode_indicators else ""
+
+    click.echo(f"🔄 PDF to Markdown Converter for Medical Reports{mode_str}")
     click.echo("🤖 Optimized for LLM consumption using PyMuPDF4LLM")
     click.echo("=" * 60)
 
@@ -502,6 +833,14 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
         click.echo(
             "🎯 Enhanced mode: embedded page chunks + tables + word positions (no images)"
         )
+    if content_based_naming:
+        click.echo(
+            "📝 Content-based naming: analyzing PDF content for intelligent filenames"
+        )
+    if skip_renaming:
+        click.echo("📋 Skip renaming: keeping original PDF filenames")
+    if dry_run:
+        click.echo("🔍 DRY RUN: Analyzing only, no files will be created")
 
     # Show precedence information
     click.echo("\n🔧 Argument Sources:")
@@ -512,17 +851,33 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
         f"   Preserve structure: {'CLI' if preserve_structure else 'ENV/Default'}"
     )
     click.echo(f"   Enhanced mode: {'CLI' if enhanced_mode else 'ENV/Default'}")
+    click.echo(
+        f"   Content naming: {'CLI' if content_based_naming else 'Default (off)'}"
+    )
+    click.echo(f"   Skip renaming: {'CLI' if skip_renaming else 'Default (off)'}")
+    click.echo(f"   Dry run: {'CLI' if dry_run else 'Default (off)'}")
     click.echo()
 
     # Handle structured vs flat directory conversion
     if final_preserve_structure and Path(final_input_dir).exists():
         converted_files = convert_structured_directories(
-            final_input_dir, final_output_dir, final_file_type, final_enhanced_mode
+            final_input_dir,
+            final_output_dir,
+            final_file_type,
+            final_enhanced_mode,
+            content_based_naming,
+            skip_renaming,
+            dry_run,
         )
     else:
         # Create converter and run conversion on flat directory
         converter = PDFToMarkdownConverter(
-            final_input_dir, final_output_dir, final_enhanced_mode
+            final_input_dir,
+            final_output_dir,
+            final_enhanced_mode,
+            content_based_naming,
+            skip_renaming,
+            dry_run,
         )
         converted_files = converter.convert_all_pdfs()
 
@@ -553,9 +908,30 @@ def main(input_dir, output_dir, preserve_structure, file_type, enhanced_mode):
             click.echo(f"   🧠 Medical headers: Optimized for lab/imaging reports")
             click.echo(f"   🚫 Images: Disabled (text-only processing)")
 
+        if content_based_naming:
+            click.echo(f"\n📝 Content-Based Naming Examples:")
+            click.echo(f"   🧪 Lab report: 20241201_lab_chemistry_labcorp.md")
+            click.echo(f"   🩻 Imaging: 20241201_imaging_xray_radiology_center.md")
+            click.echo(f"   📋 General: 20241201_medical_report_clinic.md")
+            click.echo(f"   📅 Date extraction: From report content, not filename")
+            click.echo(f"   🏥 Lab detection: Automatic organization identification")
+
+        if dry_run:
+            click.echo(f"\n🔍 Dry Run Mode:")
+            click.echo(f"   ✓ Content analysis performed")
+            click.echo(f"   ✓ Filename suggestions generated")
+            click.echo(f"   ✓ No actual file conversion")
+            click.echo(f"   ✓ Safe to test on any directory")
+
 
 def convert_structured_directories(
-    input_dir, output_dir, file_type, enhanced_mode=False
+    input_dir,
+    output_dir,
+    file_type,
+    enhanced_mode=False,
+    content_based_naming=False,
+    skip_renaming=False,
+    dry_run=False,
 ):
     """Convert PDFs from structured directories maintaining organization"""
     converted_files = []
@@ -582,9 +958,14 @@ def convert_structured_directories(
         output_subdir = Path(output_dir) / f"{subdir_name}_markdown"
         output_subdir.mkdir(parents=True, exist_ok=True)
 
-        # Convert PDFs in this subdirectory with enhanced mode
+        # Convert PDFs in this subdirectory with all options
         converter = PDFToMarkdownConverter(
-            str(subdir), str(output_subdir), enhanced_mode
+            str(subdir),
+            str(output_subdir),
+            enhanced_mode,
+            content_based_naming,
+            skip_renaming,
+            dry_run,
         )
         subdir_files = converter.convert_all_pdfs()
         converted_files.extend(subdir_files)
