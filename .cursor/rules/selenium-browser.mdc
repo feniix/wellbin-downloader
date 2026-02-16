@@ -1,0 +1,39 @@
+---
+description: "Selenium WebDriver and browser automation patterns. Apply when working on scraper, browser automation, ChromeDriver, or web scraping code."
+alwaysApply: false
+---
+
+# Selenium & Browser Automation
+
+## Setup
+
+- Chrome/Chromium required; Selenium 4.15+ auto-manages ChromeDriver
+- Headless mode recommended for production (`--headless` flag or `WELLBIN_HEADLESS=true`)
+- Use `--no-headless` for visual debugging
+
+## Key Patterns
+
+- Single Chrome instance per `WellbinMedicalDownloader` session
+- Browser state maintained throughout operation for authentication persistence
+- WebDriver implicit wait: 10 seconds; explicit waits: up to 15 seconds
+- Browser cleanup in `finally` block to prevent resource leaks
+- User agent set to realistic Chrome string; window size fixed at 1920x1080
+
+## Rate Limiting
+
+- 0.5s delay between study page processing
+- 0.2s delay between individual PDF downloads
+- 1-3s delays during authentication and page navigation
+
+## Downloads
+
+- S3 pre-signed URLs bypass authentication (direct bucket access)
+- Streaming downloads with 8KB chunk processing
+- URLs may expire; retry the scraping process if 403 errors occur
+
+## Cleanup
+
+```bash
+pkill -f chrome && pkill -f chromium
+rm -rf /tmp/.org.chromium.* 2>/dev/null || true
+```

@@ -25,6 +25,13 @@
         "mcp-sequential-thinking"
       ]
     },
+    "code-reasoning": {
+      "command": "bunx",
+      "args": [
+        "-y",
+        "@mettamatt/code-reasoning"
+      ]
+    },
     "serena": {
       "command": "uvx",
       "args": [

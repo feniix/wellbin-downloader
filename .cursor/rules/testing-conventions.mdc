@@ -1,0 +1,38 @@
+---
+description: "Testing conventions and patterns for pytest test files"
+globs: "tests/**/*.py"
+alwaysApply: false
+---
+
+# Testing Conventions
+
+## Structure
+
+- `tests/unit/` -- Unit tests with mocking
+- `tests/integration/` -- Component interaction tests with real medical data
+- `tests/e2e/` -- End-to-end tests
+- `tests/conftest.py` -- Shared fixtures
+
+## Patterns
+
+- Test files: `test_*.py` with `Test*` classes and `test_*` methods
+- Markers: `unit`, `integration`, `slow` for categorization
+- Minimum 65% code coverage required
+- Use Click's `CliRunner` for CLI tests
+
+## Fixtures
+
+- `tests/fixtures/medical_data/` contains anonymized Spanish medical reports
+- Lab reports: normal values (recent) and elevated values (older)
+- Imaging reports: MRI with findings (recent) and normal CT (older)
+- All fixtures are safe for public repositories
+
+## Running Tests
+
+```bash
+uv run pytest                                          # All tests
+uv run pytest --cov=wellbin --cov-report=term-missing  # With coverage
+uv run pytest -m "not slow"                            # Fast tests only
+uv run pytest -v -s tests/unit/test_utils.py::TestClass # Debug specific test
+uv run pytest tests/e2e/test_integration.py -v         # E2E tests
+```

@@ -163,22 +163,10 @@ When `WELLBIN_ENHANCED_MODE=true`:
 3. **Permission errors**: Check directory write permissions
 4. **Memory issues**: Reduce `WELLBIN_STUDY_LIMIT` for large datasets
 
-### Debug Mode
-
-Enable verbose logging by setting:
-
-```env
-WELLBIN_DEBUG=true
-```
-
 ### Validation
 
-Test your configuration:
+Test your configuration with a dry run:
 
 ```bash
-# Dry run to validate settings
 uv run wellbin scrape --dry-run
-
-# Check configuration
-uv run wellbin config --validate
 ```
