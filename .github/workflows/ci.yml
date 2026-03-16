@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
-      - uses: astral-sh/setup-uv@v7.3.0
+      - uses: astral-sh/setup-uv@v7.5.0
         with:
           enable-cache: true
 
@@ -43,7 +43,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
-      - uses: astral-sh/setup-uv@v7.3.0
+      - uses: astral-sh/setup-uv@v7.5.0
         with:
           enable-cache: true
 
@@ -67,7 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
-      - uses: astral-sh/setup-uv@v7.3.0
+      - uses: astral-sh/setup-uv@v7.5.0
         with:
           enable-cache: true
 
@@ -87,7 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6.0.2
 
-      - uses: astral-sh/setup-uv@v7.3.0
+      - uses: astral-sh/setup-uv@v7.5.0
         with:
           enable-cache: true
 
